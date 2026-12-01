@@ -76,3 +76,5 @@ jobs:
           git diff --cached --check
           git commit -m "docs: generate Persian OCR conversion with page QA"
           git push origin HEAD:feat/persian-pdf-ocr-conversion
+
+# Triggered on the dedicated feature branch only.
