@@ -98,7 +98,7 @@ jobs:
               native = page.get_text("text", sort=True).strip()
               method, text, ocr_conf = "استخراج متن PDF", native, None
 
-              if len(re.sub(r"\\s+", "", native)) < 100:
+              if len(re.sub(r"\s+", "", native)) < 100:
                   pix = page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5), alpha=False)
                   image = Image.open(io.BytesIO(pix.tobytes("png")))
                   ocr_data = pytesseract.image_to_data(
@@ -129,8 +129,8 @@ jobs:
               if image_count:
                   figure_pages.append((idx, image_count))
 
-              text = text.replace("\\r\\n", "\\n").replace("\\r", "\\n")
-              text = re.sub(r"\\n{3,}", "\\n\\n", text).strip()
+              text = text.replace("\r\n", "\n").replace("\r", "\n")
+              text = re.sub(r"\n{3,}", "\n\n", text).strip()
               extracted_total += len(text)
 
               md.extend(["<!-- PAGE: " + str(idx) + " -->", "## صفحه " + str(idx), ""])
@@ -157,8 +157,8 @@ jobs:
                   str(image_count) + " | " + status + " |"
               )
 
-          md_path.write_text("\\n".join(md), encoding="utf-8")
-          marker_count = len(re.findall(r"<!-- PAGE: \\d+ -->", md_path.read_text(encoding="utf-8")))
+          md_path.write_text("\n".join(md), encoding="utf-8")
+          marker_count = len(re.findall(r"<!-- PAGE: \d+ -->", md_path.read_text(encoding="utf-8")))
           audit.extend([
               "", "## خلاصه پردازش", "",
               "- صفحات پردازش‌شده: " + str(page_count) + " از " + str(page_count),
@@ -183,7 +183,7 @@ jobs:
               "",
               "این گزارش بین استخراج ماشینی و محتوای نیازمند بازبینی تمایز می‌گذارد و هیچ محتوای مفقودی را حدس نمی‌زند."
           ])
-          audit_path.write_text("\\n".join(audit) + "\\n", encoding="utf-8")
+          audit_path.write_text("\n".join(audit) + "\n", encoding="utf-8")
 
           if marker_count != page_count:
               raise SystemExit("Page marker validation failed: " + str(marker_count) + "/" + str(page_count))
