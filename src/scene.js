@@ -167,7 +167,13 @@ if (renderer) {
     const span = journey ? Math.max(1, journey.offsetHeight - innerHeight) : 1;
     return Math.min(1, Math.max(0, (scrollY - start) / span));
   };
-  const updateTarget = () => { targetProgress = getProgress(); };
+  const updateTarget = () => {
+    targetProgress = getProgress();
+    if (reducedMotion && visible) {
+      smoothProgress = targetProgress;
+      tick();
+    }
+  };
   window.addEventListener('scroll', updateTarget, { passive: true }); updateTarget();
   const visibility = new IntersectionObserver(entries => { visible = entries[0].isIntersecting; if (visible && !reducedMotion) tick(); });
   visibility.observe(canvas);
