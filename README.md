@@ -1,29 +1,38 @@
-# Ali Hosseini — Portfolio
+# Ali Hosseini — The Architecture of Intelligence
 
-A no-build, responsive portfolio for Ali Hosseini, focused on product management, enterprise data platforms and applied AI.
+An immersive, scroll-driven portfolio for Ali Hosseini, Technical Product Manager | Data & AI.
+
+## Experience
+
+The site is built as a continuous spatial narrative: Raw Signals → Data Structures → Relationships → Intelligence → Decisions → Impact. A Three.js scene travels through six procedural environments while editorial chapters explain the product philosophy.
 
 ## Stack
 
-- Semantic HTML, CSS and vanilla JavaScript
-- Three.js (loaded as an ES module from jsDelivr) for the interactive 3D hero scene
-- Google Fonts (Manrope and DM Mono)
+- Semantic HTML, CSS and native JavaScript modules
+- Three.js 0.160 via jsDelivr import map
+- Procedural geometry, InstancedMesh, spatial line systems, physical materials and scroll-driven camera choreography
+- No build step; deployable from the repository root with GitHub Pages
 
 ## Run locally
 
-Serve the repository root with any static HTTP server. ES modules and the Three.js import require HTTP(S), so opening `index.html` directly as a `file://` URL may not work.
-
-For example:
+Serve the repository root over HTTP:
 
 ```bash
 python -m http.server 8000
 ```
 
-Then open `http://localhost:8000`.
+Open http://localhost:8000. ES modules require HTTP(S), not a direct file URL.
 
-## Publish with GitHub Pages
+## Deployment
 
-In the repository, open **Settings → Pages**, choose **Deploy from a branch**, select `main` and `/ (root)`, then save. The site entry point is `index.html`.
+Configure GitHub Pages to deploy from the desired branch and `/ (root)`. The site has no framework build requirement.
 
-## Content notes
+## Accessibility and performance
 
-Project summaries are intentionally framed as product work and product initiatives; they do not imply unverified business outcomes or metrics. Replace or supplement project descriptions with approved case-study screenshots and measurable results when those are ready.
+- Responsive mobile composition with reduced device pixel ratio and lower geometry density
+- `prefers-reduced-motion` support
+- Static fallback if WebGL initialization fails
+- Scroll and pointer listeners are passive; rendering pauses when the canvas is outside the viewport
+- Three.js resources and observers are disposed on page exit
+
+Project descriptions are intentionally limited to known product and architecture context. No customer names, outcome metrics or unsupported claims are added.
