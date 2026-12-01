@@ -150,7 +150,7 @@ jobs:
               if image_count:
                   figure_pages.append({"page": page_number, "count": image_count})
 
-              text = text.replace("\\r\\n", "\\n").replace("\\r", "\\n")
+              text = text.replace("\r\n", "\n").replace("\r", "\n")
               total_chars += len(text)
 
               md.extend([
@@ -179,7 +179,7 @@ jobs:
                   str(image_count) + " | " + page_status + " |"
               )
 
-          md_path.write_text("\\n".join(md), encoding="utf-8")
+          md_path.write_text("\n".join(md), encoding="utf-8")
           audit.extend([
               "", "## خلاصه", "",
               "- صفحات PDF: " + str(page_count),
@@ -210,7 +210,7 @@ jobs:
               "- فایل Markdown نوشته شد: " + ("PASS" if md_path.is_file() and md_path.stat().st_size else "FAIL"),
               "- فایل ممیزی نوشته شد: در حال تکمیل"
           ])
-          audit_path.write_text("\\n".join(audit) + "\\n", encoding="utf-8")
+          audit_path.write_text("\n".join(audit) + "\n", encoding="utf-8")
 
           metadata = {
               "source_sha": blob_sha,
@@ -223,7 +223,7 @@ jobs:
               "total_extracted_characters": total_chars
           }
           metadata_path.write_text(
-              json.dumps(metadata, ensure_ascii=False, indent=2) + "\\n",
+              json.dumps(metadata, ensure_ascii=False, indent=2) + "\n",
               encoding="utf-8"
           )
           print(json.dumps(metadata, ensure_ascii=False))
@@ -260,10 +260,10 @@ jobs:
               if lines is not None:
                   print("--- Markdown first 15 lines ---")
                   for item in lines[:15]:
-                      print(item.rstrip("\\n"))
+                      print(item.rstrip("\n"))
                   print("--- Markdown last 15 lines ---")
                   for item in lines[-15:]:
-                      print(item.rstrip("\\n"))
+                      print(item.rstrip("\n"))
               if found is not None:
                   print("--- Recognized page markers (first 20) ---")
                   print(found[:20])
@@ -331,12 +331,12 @@ jobs:
           print("Extracted characters: " + str(metadata.get("total_extracted_characters")))
 
           with audit_path.open("a", encoding="utf-8") as audit:
-              audit.write("\\n## اعتبارسنجی نهایی\\n\\n")
-              audit.write("- نشانگرهای صفحه: **PASS (107/107، توالی دقیق 1 تا 107)**\\n")
-              audit.write("- ردیف‌های ممیزی صفحه: **PASS (107/107)**\\n")
-              audit.write("- SHA منبع: **PASS**\\n")
-              audit.write("- صفحات فاقد متن قابل بازیابی: **0**\\n")
-              audit.write("- صفحات OCR با اطمینان پایین/نامشخص: **0**\\n")
+              audit.write("\n## اعتبارسنجی نهایی\n\n")
+              audit.write("- نشانگرهای صفحه: **PASS (107/107، توالی دقیق 1 تا 107)**\n")
+              audit.write("- ردیف‌های ممیزی صفحه: **PASS (107/107)**\n")
+              audit.write("- SHA منبع: **PASS**\n")
+              audit.write("- صفحات فاقد متن قابل بازیابی: **0**\n")
+              audit.write("- صفحات OCR با اطمینان پایین/نامشخص: **0**\n")
           PY
 
       - name: Commit only validated output files
