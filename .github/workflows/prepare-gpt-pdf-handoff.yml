@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       expected_sha256:
-        description: "Actual 64-character SHA256 of the original PDF (not its 40-character Git blob SHA-1)"
-        required: true
+        description: "Actual 64-character SHA256. Leave blank on the first run to calculate it; the first run will stop before artifact upload."
+        required: false
         type: string
 
 permissions:
@@ -32,7 +32,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends poppler-utils
 
-      - name: Verify source PDF, Git identity, SHA256 and page count
+      - name: Calculate and verify source identity, SHA256 and page count
         id: verify
         env:
           EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
@@ -47,38 +47,44 @@ jobs:
             exit 1
           fi
 
-          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
-            echo "::error::expected_sha256 must be exactly 64 hexadecimal characters. The supplied 40-character value is a Git blob SHA-1, not SHA256."
-            exit 1
-          fi
-
-          actual_blob_sha1="$(git hash-object -- "$PDF_PATH")"
-          if [[ "$actual_blob_sha1" != "$EXPECTED_GIT_BLOB_SHA1" ]]; then
-            echo "::error::Git blob SHA-1 mismatch. Expected $EXPECTED_GIT_BLOB_SHA1, got $actual_blob_sha1"
-            exit 1
-          fi
-
           if [[ "$(head -c 5 "$PDF_PATH")" != "%PDF-" ]]; then
             echo "::error::File does not begin with a PDF signature."
             exit 1
           fi
 
-          actual_sha256="$(sha256sum "$PDF_PATH" | awk '{print $1}')"
-          if [[ "$actual_sha256" != "${EXPECTED_SHA256,,}" ]]; then
-            echo "::error::SHA256 mismatch. Expected $EXPECTED_SHA256, got $actual_sha256"
+          actual_blob_sha1="$(git hash-object -- "$PDF_PATH")"
+          echo "blob_sha1=$actual_blob_sha1" >> "$GITHUB_OUTPUT"
+          if [[ "$actual_blob_sha1" != "$EXPECTED_GIT_BLOB_SHA1" ]]; then
+            echo "::error::Git blob SHA-1 mismatch. Expected $EXPECTED_GIT_BLOB_SHA1, got $actual_blob_sha1"
             exit 1
           fi
 
+          actual_sha256="$(sha256sum "$PDF_PATH" | awk '{print $1}')"
           page_count="$(pdfinfo "$PDF_PATH" | awk -F: '/^Pages:/ {gsub(/[[:space:]]/, "", $2); print $2}')"
+          size_bytes="$(stat -c '%s' "$PDF_PATH")"
+          echo "sha256=$actual_sha256" >> "$GITHUB_OUTPUT"
+          echo "page_count=$page_count" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$size_bytes" >> "$GITHUB_OUTPUT"
+
           if [[ "$page_count" != "107" ]]; then
             echo "::error::Expected 107 pages, found ${page_count:-unknown}."
             exit 1
           fi
 
-          echo "sha256=$actual_sha256" >> "$GITHUB_OUTPUT"
-          echo "blob_sha1=$actual_blob_sha1" >> "$GITHUB_OUTPUT"
-          echo "page_count=$page_count" >> "$GITHUB_OUTPUT"
-          echo "size_bytes=$(stat -c '%s' "$PDF_PATH")" >> "$GITHUB_OUTPUT"
+          if [[ -z "$EXPECTED_SHA256" ]]; then
+            echo "::error::SHA256 discovery run only: actual SHA256 is $actual_sha256. Re-run this workflow with expected_sha256 set to this exact 64-character value. No artifact was uploaded."
+            exit 1
+          fi
+
+          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::expected_sha256 must be exactly 64 hexadecimal characters. The supplied 40-character value is a Git blob SHA-1, not SHA256. Actual file SHA256 is $actual_sha256."
+            exit 1
+          fi
+
+          if [[ "$actual_sha256" != "${EXPECTED_SHA256,,}" ]]; then
+            echo "::error::SHA256 mismatch. Expected $EXPECTED_SHA256, got $actual_sha256"
+            exit 1
+          fi
 
       - name: Create ZIP containing the original PDF bytes
         id: package
@@ -88,10 +94,9 @@ jobs:
           set -euo pipefail
           python3 - <<'PY'
           from pathlib import Path
-          from zipfile import ZIP_DEFLATED, ZipFile, ZIP_STORED
+          from zipfile import ZipFile, ZIP_STORED
           source = Path("mabani sazman modiriyat-IMOBT.pdf")
           archive = Path("gpt-pdf-handoff.zip")
-          # ZIP_STORED avoids recompressing the PDF payload; its bytes remain unchanged.
           with ZipFile(archive, "w", compression=ZIP_STORED) as zf:
               zf.write(source, arcname=source.name)
           with ZipFile(archive, "r") as zf:
@@ -101,8 +106,7 @@ jobs:
                   raise SystemExit(f"ZIP CRC failure in {bad}")
               if names != [source.name]:
                   raise SystemExit(f"Unexpected ZIP entries: {names!r}")
-              extracted = zf.read(source.name)
-              if extracted != source.read_bytes():
+              if zf.read(source.name) != source.read_bytes():
                   raise SystemExit("ZIP payload differs from original PDF bytes")
           print(f"ZIP verified: {archive} ({archive.stat().st_size} bytes)")
           PY
@@ -145,12 +149,12 @@ jobs:
             echo "- Artifact ID: ${ARTIFACT_ID:-not uploaded}"
             echo "- Artifact API URL: https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${ARTIFACT_ID:-UNKNOWN}/zip"
             echo "- Original PDF: \`mabani sazman modiriyat-IMOBT.pdf\`"
-            echo "- Original PDF SHA256: ${SHA256:-not verified}"
+            echo "- Original PDF SHA256: ${SHA256:-not calculated}"
             echo "- Git blob SHA-1: ${BLOB_SHA1:-not verified}"
             echo "- Page count: ${PAGES:-not verified}"
             echo "- Original size (bytes): ${SIZE:-not verified}"
             echo "- ZIP SHA256: ${ZIP_SHA256:-not generated}"
             echo "- Retention: 90 days"
             echo
-            echo "This workflow only verifies PDF metadata/integrity and packages the original bytes. It performs no OCR, text extraction, rendering, or document conversion."
+            echo "Transport only: no OCR, text extraction, rendering, or document conversion."
           } >> "$GITHUB_STEP_SUMMARY"
