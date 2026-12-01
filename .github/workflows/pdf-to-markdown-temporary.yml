@@ -1,0 +1,355 @@
+name: Temporary PDF to Markdown conversion
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/pdf-to-markdown-temporary.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pdf-conversion-main
+  cancel-in-progress: false
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Verify source PDF and expected Git blob SHA
+        shell: bash
+        run: |
+          set -euo pipefail
+          PDF="mabani sazman modiriyat-IMOBT.pdf"
+          test -f "$PDF"
+          ACTUAL="$(git hash-object "$PDF")"
+          EXPECTED="6f5530b8a158cb7261891366507319dbe5f87228"
+          echo "PDF blob SHA: $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED"
+
+      - name: Install extraction and OCR dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-fas tesseract-ocr-eng
+          python -m pip install --upgrade pip
+          python -m pip install pymupdf pillow pytesseract
+
+      - name: Extract every PDF page and write outputs
+        id: extract
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import io, json, statistics, subprocess
+          import fitz
+          from PIL import Image
+          import pytesseract
+          from pytesseract import Output
+
+          pdf_path = Path("mabani sazman modiriyat-IMOBT.pdf")
+          md_path = Path("mabani-sazman-modiriyat-IMOBT.md")
+          audit_path = Path("mabani-sazman-modiriyat-IMOBT-conversion-audit.md")
+          metadata_path = Path("pdf-conversion-metadata.json")
+
+          expected_sha = "6f5530b8a158cb7261891366507319dbe5f87228"
+          blob_sha = subprocess.check_output(
+              ["git", "hash-object", str(pdf_path)], text=True
+          ).strip()
+          if blob_sha != expected_sha:
+              raise SystemExit("Source SHA mismatch: " + blob_sha)
+
+          doc = fitz.open(pdf_path)
+          page_count = len(doc)
+          if page_count != 107:
+              raise SystemExit("Unexpected PDF page count: " + str(page_count))
+
+          md = [
+              "# مبانی سازمان و مدیریت", "",
+              "> منبع: " + pdf_path.name,
+              "> تعداد صفحات PDF: " + str(page_count),
+              "> Git blob SHA-1: " + blob_sha,
+              "> روش استخراج: PyMuPDF؛ OCR با Tesseract (فارسی و انگلیسی) برای صفحات فاقد متن کافی",
+              "", "---", ""
+          ]
+          audit = [
+              "# گزارش ممیزی تبدیل PDF به Markdown", "",
+              "- فایل منبع: " + pdf_path.name,
+              "- Git blob SHA-1 مورد انتظار: " + expected_sha,
+              "- Git blob SHA-1 واقعی: " + blob_sha,
+              "- تعداد صفحات PDF: **" + str(page_count) + "**",
+              "- استخراج متن: PyMuPDF",
+              "- OCR: Tesseract (fas+eng)", "",
+              "## ممیزی صفحه‌به‌صفحه", "",
+              "| صفحه | روش | نویسه استخراج‌شده | میانگین اطمینان OCR | تصاویر تعبیه‌شده | وضعیت |",
+              "|---:|---|---:|---:|---:|---|"
+          ]
+
+          ocr_pages, unresolved_pages, low_confidence_pages = [], [], []
+          empty_native_pages, figure_pages = [], []
+          total_chars = 0
+
+          for page_number, page in enumerate(doc, start=1):
+              native_text = page.get_text("text", sort=True)
+              text = native_text
+              method = "استخراج متن PDF"
+              confidence = None
+
+              compact_native = "".join(native_text.split())
+              if len(compact_native) < 100:
+                  pix = page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5), alpha=False)
+                  image = Image.open(io.BytesIO(pix.tobytes("png")))
+                  ocr_data = pytesseract.image_to_data(
+                      image, lang="fas+eng", config="--psm 3",
+                      output_type=Output.DICT
+                  )
+                  conf_values = []
+                  for token, raw_conf in zip(ocr_data["text"], ocr_data["conf"]):
+                      try:
+                          value = float(raw_conf)
+                      except (TypeError, ValueError):
+                          value = -1
+                      if token.strip() and value >= 0:
+                          conf_values.append(value)
+
+                  ocr_text = pytesseract.image_to_string(
+                      image, lang="fas+eng", config="--psm 3"
+                  )
+                  if ocr_text.strip():
+                      text = ocr_text
+                      method = "OCR (Tesseract fas+eng)"
+                      ocr_pages.append(page_number)
+                      if conf_values:
+                          confidence = round(statistics.mean(conf_values), 1)
+                          if confidence < 55:
+                              low_confidence_pages.append({
+                                  "page": page_number, "confidence": confidence
+                              })
+                      else:
+                          low_confidence_pages.append({
+                              "page": page_number, "confidence": None
+                          })
+                  elif native_text.strip():
+                      method = "استخراج متن PDF (متن کم؛ OCR بدون خروجی)"
+                      empty_native_pages.append(page_number)
+                  else:
+                      text = ""
+                      unresolved_pages.append(page_number)
+                      method = "OCR بدون متن قابل بازیابی"
+
+              image_count = len(page.get_images(full=True))
+              if image_count:
+                  figure_pages.append({"page": page_number, "count": image_count})
+
+              text = text.replace("\\r\\n", "\\n").replace("\\r", "\\n")
+              total_chars += len(text)
+
+              md.extend([
+                  "<!-- PAGE: " + str(page_number) + " -->",
+                  "## صفحه " + str(page_number),
+                  ""
+              ])
+              if text.strip():
+                  md.append(text.rstrip())
+              else:
+                  md.append("> [متن قابل استخراج نیست؛ این صفحه نیازمند بازبینی منبع است.]")
+
+              if image_count:
+                  md.extend([
+                      "",
+                      "> [یادداشت شکل‌ها: " + str(image_count) +
+                      " تصویر تعبیه‌شده در این صفحه شناسایی شد. شرح بصری تولید نشده است.]"
+                  ])
+              md.extend(["", "---", ""])
+
+              page_status = "نیازمند بازبینی" if page_number in unresolved_pages else "استخراج شد"
+              audit.append(
+                  "| " + str(page_number) + " | " + method + " | " +
+                  str(len(text)) + " | " +
+                  (str(confidence) if confidence is not None else "—") + " | " +
+                  str(image_count) + " | " + page_status + " |"
+              )
+
+          md_path.write_text("\\n".join(md), encoding="utf-8")
+          audit.extend([
+              "", "## خلاصه", "",
+              "- صفحات PDF: " + str(page_count),
+              "- صفحات دارای OCR: " + str(len(ocr_pages)) +
+                  (" (" + ", ".join(map(str, ocr_pages)) + ")" if ocr_pages else ""),
+              "- صفحات OCR با اطمینان کمتر از 55 یا بدون امتیاز: " +
+                  str(len(low_confidence_pages)) +
+                  (" (" + ", ".join(
+                      str(x["page"]) + ":" + str(x["confidence"])
+                      for x in low_confidence_pages
+                  ) + ")" if low_confidence_pages else ""),
+              "- صفحات بدون متن قابل بازیابی: " + str(len(unresolved_pages)) +
+                  (" (" + ", ".join(map(str, unresolved_pages)) + ")" if unresolved_pages else ""),
+              "- صفحات با متن بومی کم و OCR بدون خروجی: " + str(len(empty_native_pages)),
+              "- صفحات دارای تصویر تعبیه‌شده: " + str(len(figure_pages)),
+              "- مجموع نویسه‌های استخراج‌شده: " + str(total_chars), "",
+              "## محدودیت‌های استخراج", "",
+              "- متن لایه متنی PDF با ترتیب خروجی PyMuPDF استخراج شده است؛ ترتیب خواندن متن فارسی، چندستونی و جایگاه پاورقی‌ها نیازمند بازبینی محتوایی است.",
+              "- OCR فقط برای صفحاتی اجرا می‌شود که متن بومی کمتر از 100 نویسه غیر whitespace داشته باشد.",
+              "- هر صفحه‌ای که پس از OCR نیز متن نداشته باشد، به‌عنوان unresolved گزارش می‌شود و مانع Commit خواهد بود.",
+              "- امتیاز OCR کمتر از 55 یا نبود امتیاز قابل محاسبه، مانع Commit خواهد بود.",
+              "- جدول‌ها به‌صورت خودکار به ساختار سلولی Markdown تبدیل نشده‌اند؛ بازسازی جدول بدون تشخیص ساختار واقعی انجام نمی‌شود.",
+              "- تصاویر شمرده و در صفحه مربوط علامت‌گذاری شده‌اند؛ شرح معنایی حدسی تولید نشده است.",
+              "- فرمول‌ها، زیرنویس‌ها و پاورقی‌ها به کیفیت لایه متنی یا OCR وابسته‌اند و نیازمند تطبیق بصری هستند.", "",
+              "## کنترل اولیه", "",
+              "- SHA منبع: PASS",
+              "- تعداد صفحات PDF: " + str(page_count),
+              "- فایل Markdown نوشته شد: " + ("PASS" if md_path.is_file() and md_path.stat().st_size else "FAIL"),
+              "- فایل ممیزی نوشته شد: در حال تکمیل"
+          ])
+          audit_path.write_text("\\n".join(audit) + "\\n", encoding="utf-8")
+
+          metadata = {
+              "source_sha": blob_sha,
+              "page_count": page_count,
+              "ocr_pages": ocr_pages,
+              "unresolved_pages": unresolved_pages,
+              "low_confidence_ocr_pages": low_confidence_pages,
+              "empty_native_pages": empty_native_pages,
+              "figure_pages": figure_pages,
+              "total_extracted_characters": total_chars
+          }
+          metadata_path.write_text(
+              json.dumps(metadata, ensure_ascii=False, indent=2) + "\\n",
+              encoding="utf-8"
+          )
+          print(json.dumps(metadata, ensure_ascii=False))
+          PY
+
+      - name: Upload generated files for diagnosis (even on failure)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pdf-conversion-diagnostics
+          if-no-files-found: warn
+          retention-days: 14
+          path: |
+            mabani-sazman-modiriyat-IMOBT.md
+            mabani-sazman-modiriyat-IMOBT-conversion-audit.md
+            pdf-conversion-metadata.json
+
+      - name: Validate page markers, extraction quality, and audit
+        id: validate
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import json
+
+          md_path = Path("mabani-sazman-modiriyat-IMOBT.md")
+          audit_path = Path("mabani-sazman-modiriyat-IMOBT-conversion-audit.md")
+          metadata_path = Path("pdf-conversion-metadata.json")
+          expected_count = 107
+
+          def fail(message, lines=None, found=None):
+              print("VALIDATION FAILURE: " + message)
+              if lines is not None:
+                  print("--- Markdown first 15 lines ---")
+                  for item in lines[:15]:
+                      print(item.rstrip("\\n"))
+                  print("--- Markdown last 15 lines ---")
+                  for item in lines[-15:]:
+                      print(item.rstrip("\\n"))
+              if found is not None:
+                  print("--- Recognized page markers (first 20) ---")
+                  print(found[:20])
+                  print("--- Recognized page markers (last 20) ---")
+                  print(found[-20:])
+              raise SystemExit(1)
+
+          if not md_path.is_file() or not audit_path.is_file() or not metadata_path.is_file():
+              fail("One or more generated files are missing.")
+
+          lines = md_path.read_text(encoding="utf-8").splitlines(keepends=True)
+          found = []
+          malformed = []
+          for line_number, line in enumerate(lines, start=1):
+              candidate = line.strip()
+              if candidate.startswith("<!-- PAGE:"):
+                  prefix = "<!-- PAGE: "
+                  suffix = " -->"
+                  if candidate.startswith(prefix) and candidate.endswith(suffix):
+                      number_text = candidate[len(prefix):-len(suffix)]
+                      if number_text.isdigit():
+                          found.append(int(number_text))
+                      else:
+                          malformed.append({"line": line_number, "value": candidate})
+                  else:
+                      malformed.append({"line": line_number, "value": candidate})
+
+          expected = list(range(1, expected_count + 1))
+          if malformed:
+              fail("Malformed page marker lines: " + repr(malformed[:10]), lines, found)
+          if len(found) != expected_count:
+              fail(
+                  "Page marker count mismatch: " + str(len(found)) + "/" + str(expected_count),
+                  lines, found
+              )
+          if found != expected:
+              fail("Page markers are not exactly the ordered sequence 1..107.", lines, found)
+
+          metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+          if metadata.get("source_sha") != "6f5530b8a158cb7261891366507319dbe5f87228":
+              fail("Source PDF SHA metadata mismatch.", lines, found)
+          if metadata.get("page_count") != expected_count:
+              fail("PDF page count metadata mismatch.", lines, found)
+          if metadata.get("unresolved_pages"):
+              fail("Pages have no recoverable text after OCR: " + repr(metadata["unresolved_pages"]), lines, found)
+          if metadata.get("low_confidence_ocr_pages"):
+              fail("OCR confidence is low or unavailable: " + repr(metadata["low_confidence_ocr_pages"]), lines, found)
+
+          audit_text = audit_path.read_text(encoding="utf-8")
+          audit_rows = [
+              row for row in audit_text.splitlines()
+              if row.startswith("| ") and row.split("|")[1].strip().isdigit()
+          ]
+          if len(audit_rows) != expected_count:
+              fail("Audit page rows mismatch: " + str(len(audit_rows)) + "/" + str(expected_count), lines, found)
+
+          if not md_path.stat().st_size or not audit_path.stat().st_size:
+              fail("Generated output is empty.", lines, found)
+
+          print("VALIDATION PASSED")
+          print("PDF pages: " + str(expected_count))
+          print("Markdown page markers: " + str(len(found)) + " (exact sequence 1..107)")
+          print("Audit page rows: " + str(len(audit_rows)))
+          print("OCR pages: " + str(len(metadata.get("ocr_pages", []))))
+          print("Extracted characters: " + str(metadata.get("total_extracted_characters")))
+
+          with audit_path.open("a", encoding="utf-8") as audit:
+              audit.write("\\n## اعتبارسنجی نهایی\\n\\n")
+              audit.write("- نشانگرهای صفحه: **PASS (107/107، توالی دقیق 1 تا 107)**\\n")
+              audit.write("- ردیف‌های ممیزی صفحه: **PASS (107/107)**\\n")
+              audit.write("- SHA منبع: **PASS**\\n")
+              audit.write("- صفحات فاقد متن قابل بازیابی: **0**\\n")
+              audit.write("- صفحات OCR با اطمینان پایین/نامشخص: **0**\\n")
+          PY
+
+      - name: Commit only validated output files
+        if: success()
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- mabani-sazman-modiriyat-IMOBT.md mabani-sazman-modiriyat-IMOBT-conversion-audit.md
+          git diff --cached --check
+          git diff --cached --name-only | grep -Fx "mabani-sazman-modiriyat-IMOBT.md"
+          git diff --cached --name-only | grep -Fx "mabani-sazman-modiriyat-IMOBT-conversion-audit.md"
+          test "$(git diff --cached --name-only | wc -l)" -eq 2
+          git commit -m "docs: convert organizational management PDF to structured Markdown"
+          git push origin HEAD:main
