@@ -1,0 +1,156 @@
+name: Prepare GPT PDF Binary Handoff
+
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha256:
+        description: "Actual 64-character SHA256 of the original PDF (not its 40-character Git blob SHA-1)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpt-pdf-handoff-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-original-pdf:
+    name: Verify and package unchanged PDF
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Install PDF metadata utility
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends poppler-utils
+
+      - name: Verify source PDF, Git identity, SHA256 and page count
+        id: verify
+        env:
+          EXPECTED_SHA256: ${{ inputs.expected_sha256 }}
+          EXPECTED_GIT_BLOB_SHA1: "6f5530b8a158cb7261891366507319dbe5f87228"
+          PDF_PATH: "mabani sazman modiriyat-IMOBT.pdf"
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [[ ! -f "$PDF_PATH" ]]; then
+            echo "::error::Source PDF is missing: $PDF_PATH"
+            exit 1
+          fi
+
+          if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::expected_sha256 must be exactly 64 hexadecimal characters. The supplied 40-character value is a Git blob SHA-1, not SHA256."
+            exit 1
+          fi
+
+          actual_blob_sha1="$(git hash-object -- "$PDF_PATH")"
+          if [[ "$actual_blob_sha1" != "$EXPECTED_GIT_BLOB_SHA1" ]]; then
+            echo "::error::Git blob SHA-1 mismatch. Expected $EXPECTED_GIT_BLOB_SHA1, got $actual_blob_sha1"
+            exit 1
+          fi
+
+          if [[ "$(head -c 5 "$PDF_PATH")" != "%PDF-" ]]; then
+            echo "::error::File does not begin with a PDF signature."
+            exit 1
+          fi
+
+          actual_sha256="$(sha256sum "$PDF_PATH" | awk '{print $1}')"
+          if [[ "$actual_sha256" != "${EXPECTED_SHA256,,}" ]]; then
+            echo "::error::SHA256 mismatch. Expected $EXPECTED_SHA256, got $actual_sha256"
+            exit 1
+          fi
+
+          page_count="$(pdfinfo "$PDF_PATH" | awk -F: '/^Pages:/ {gsub(/[[:space:]]/, "", $2); print $2}')"
+          if [[ "$page_count" != "107" ]]; then
+            echo "::error::Expected 107 pages, found ${page_count:-unknown}."
+            exit 1
+          fi
+
+          echo "sha256=$actual_sha256" >> "$GITHUB_OUTPUT"
+          echo "blob_sha1=$actual_blob_sha1" >> "$GITHUB_OUTPUT"
+          echo "page_count=$page_count" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=$(stat -c '%s' "$PDF_PATH")" >> "$GITHUB_OUTPUT"
+
+      - name: Create ZIP containing the original PDF bytes
+        id: package
+        env:
+          PDF_PATH: "mabani sazman modiriyat-IMOBT.pdf"
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile, ZIP_STORED
+          source = Path("mabani sazman modiriyat-IMOBT.pdf")
+          archive = Path("gpt-pdf-handoff.zip")
+          # ZIP_STORED avoids recompressing the PDF payload; its bytes remain unchanged.
+          with ZipFile(archive, "w", compression=ZIP_STORED) as zf:
+              zf.write(source, arcname=source.name)
+          with ZipFile(archive, "r") as zf:
+              bad = zf.testzip()
+              names = zf.namelist()
+              if bad is not None:
+                  raise SystemExit(f"ZIP CRC failure in {bad}")
+              if names != [source.name]:
+                  raise SystemExit(f"Unexpected ZIP entries: {names!r}")
+              extracted = zf.read(source.name)
+              if extracted != source.read_bytes():
+                  raise SystemExit("ZIP payload differs from original PDF bytes")
+          print(f"ZIP verified: {archive} ({archive.stat().st_size} bytes)")
+          PY
+
+          extracted_sha256="$(unzip -p gpt-pdf-handoff.zip "$PDF_PATH" | sha256sum | awk '{print $1}')"
+          if [[ "$extracted_sha256" != "${{ steps.verify.outputs.sha256 }}" ]]; then
+            echo "::error::Extracted ZIP payload SHA256 mismatch."
+            exit 1
+          fi
+          echo "zip_sha256=$(sha256sum gpt-pdf-handoff.zip | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload binary handoff artifact
+        id: upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpt-pdf-handoff
+          path: gpt-pdf-handoff.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
+
+      - name: Publish handoff details
+        if: always()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          ARTIFACT_ID: ${{ steps.upload.outputs.artifact-id }}
+          SHA256: ${{ steps.verify.outputs.sha256 }}
+          BLOB_SHA1: ${{ steps.verify.outputs.blob_sha1 }}
+          PAGES: ${{ steps.verify.outputs.page_count }}
+          SIZE: ${{ steps.verify.outputs.size_bytes }}
+          ZIP_SHA256: ${{ steps.package.outputs.zip_sha256 }}
+        run: |
+          {
+            echo "## GPT PDF Binary Handoff"
+            echo
+            echo "- Repository: \`${GITHUB_REPOSITORY}\`"
+            echo "- Workflow: \`.github/workflows/prepare-gpt-pdf-handoff.yml\`"
+            echo "- Run URL: ${RUN_URL}"
+            echo "- Artifact name: \`gpt-pdf-handoff\`"
+            echo "- Artifact ID: ${ARTIFACT_ID:-not uploaded}"
+            echo "- Artifact API URL: https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/artifacts/${ARTIFACT_ID:-UNKNOWN}/zip"
+            echo "- Original PDF: \`mabani sazman modiriyat-IMOBT.pdf\`"
+            echo "- Original PDF SHA256: ${SHA256:-not verified}"
+            echo "- Git blob SHA-1: ${BLOB_SHA1:-not verified}"
+            echo "- Page count: ${PAGES:-not verified}"
+            echo "- Original size (bytes): ${SIZE:-not verified}"
+            echo "- ZIP SHA256: ${ZIP_SHA256:-not generated}"
+            echo "- Retention: 90 days"
+            echo
+            echo "This workflow only verifies PDF metadata/integrity and packages the original bytes. It performs no OCR, text extraction, rendering, or document conversion."
+          } >> "$GITHUB_STEP_SUMMARY"
