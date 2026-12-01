@@ -1,0 +1,43 @@
+name: Portfolio quality checks
+
+on:
+  push:
+    branches:
+      - feat/award-level-3d-portfolio
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  static-and-runtime-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Check JavaScript module syntax
+        run: |
+          for file in src/*.js; do
+            echo "Checking $file"
+            node --input-type=module --check < "$file"
+          done
+      - name: Verify static entry points
+        run: |
+          test -f index.html
+          test -f styles.css
+          test -f src/main.js
+          grep -q 'src/main.js' index.html
+          grep -q 'three@0.160.0' index.html
+      - name: Smoke-test static serving
+        run: |
+          python3 -m http.server 4173 >/tmp/portfolio-http.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 10); do
+            if curl -fsS http://127.0.0.1:4173/ >/dev/null; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:4173/index.html | grep -q 'The Architecture'
+          curl -fsS http://127.0.0.1:4173/src/scene.js | grep -q 'WebGLRenderer'
+          curl -fsS http://127.0.0.1:4173/src/ui.js | grep -q 'IntersectionObserver'
