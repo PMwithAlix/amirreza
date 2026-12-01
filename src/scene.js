@@ -160,9 +160,12 @@ if (renderer) {
   const observer = new ResizeObserver(resize); observer.observe(canvas); resize();
 
   let targetProgress = 0, smoothProgress = 0, frameId = 0, visible = true;
+  const opening = document.querySelector('.opening');
+  const journey = document.querySelector('#journey');
   const getProgress = () => {
-    const max = document.documentElement.scrollHeight - innerHeight;
-    return max > 0 ? Math.min(1, Math.max(0, scrollY / max)) : 0;
+    const start = opening ? opening.offsetHeight : 0;
+    const span = journey ? Math.max(1, journey.offsetHeight - innerHeight) : 1;
+    return Math.min(1, Math.max(0, (scrollY - start) / span));
   };
   const updateTarget = () => { targetProgress = getProgress(); };
   window.addEventListener('scroll', updateTarget, { passive: true }); updateTarget();
