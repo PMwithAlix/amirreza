@@ -1,0 +1,78 @@
+name: Persian PDF OCR conversion and visual QA
+on:
+  push:
+    branches: [feat/persian-pdf-ocr-conversion]
+    paths:
+      - ".github/workflows/persian-pdf-ocr-conversion.yml"
+      - "scripts/persian_pdf_ocr.py"
+      - "requirements-ocr.txt"
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: persian-pdf-ocr-\${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: feat/persian-pdf-ocr-conversion
+          fetch-depth: 0
+      - name: Verify source PDF and compute SHA-256
+        run: |
+          set -euo pipefail
+          test -f "mabani sazman modiriyat-IMOBT.pdf"
+          test "$(git hash-object 'mabani sazman modiriyat-IMOBT.pdf')" = "6f5530b8a158cb7261891366507319dbe5f87228"
+          sha256sum "mabani sazman modiriyat-IMOBT.pdf" | tee source-sha256.txt
+          pdfinfo "mabani sazman modiriyat-IMOBT.pdf" | tee pdfinfo.txt
+      - name: Install Persian OCR engine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tesseract-ocr tesseract-ocr-fas tesseract-ocr-eng poppler-utils
+          tesseract --version
+          tesseract --list-langs
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-ocr.txt
+      - name: Run conversion
+        run: python scripts/persian_pdf_ocr.py
+      - name: Validate 107 page outputs
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          o=Path("output/mabani-sazman-modiriyat-IMOBT")
+          r=json.loads((o/"page-quality-report.json").read_text(encoding="utf-8"))
+          assert r["page_count"]==107 and len(r["pages"])==107
+          assert [p["page"] for p in r["pages"]]==list(range(1,108))
+          assert len(list((o/"ocr").glob("page-*.txt")))==107
+          m=(o/"document.md").read_text(encoding="utf-8")
+          assert sum(x.startswith("<!-- PAGE:") for x in m.splitlines())==107
+          assert all(p.get("status")!="PASS" or p.get("manual_visual_review")=="PASS" for p in r["pages"])
+          print(json.dumps(r["status_counts"],ensure_ascii=False))
+          print("Output integrity: PASS")
+          PY
+          test "$(git hash-object 'mabani sazman modiriyat-IMOBT.pdf')" = "6f5530b8a158cb7261891366507319dbe5f87228"
+      - name: Upload conversion and visual QA package
+        uses: actions/upload-artifact@v4
+        with:
+          name: persian-pdf-ocr-conversion
+          path: |
+            output/mabani-sazman-modiriyat-IMOBT/
+            source-sha256.txt
+            pdfinfo.txt
+          if-no-files-found: error
+          retention-days: 30
+      - name: Commit generated outputs on feature branch only
+        if: success()
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- output/mabani-sazman-modiriyat-IMOBT source-sha256.txt pdfinfo.txt
+          git diff --cached --check
+          git commit -m "docs: generate Persian OCR conversion with page QA"
+          git push origin HEAD:feat/persian-pdf-ocr-conversion
