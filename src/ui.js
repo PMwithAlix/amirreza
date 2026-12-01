@@ -50,3 +50,40 @@ if (!reducedMotion && 'IntersectionObserver' in window) {
     el.classList.add('reveal'); revealObserver.observe(el);
   });
 }
+
+
+// Search and filter the featured case studies without changing their editorial order.
+const projectCards = [...document.querySelectorAll('.work-item[data-category]')];
+const projectFilterButtons = [...document.querySelectorAll('.project-filter[data-filter]')];
+const projectSearch = document.querySelector('#projectSearch');
+const filterResults = document.querySelector('#filterResults');
+const filterEmpty = document.querySelector('#filterEmpty');
+let activeProjectFilter = 'all';
+function applyProjectFilters() {
+  const query = (projectSearch?.value || '').trim().toLowerCase();
+  let visibleCount = 0;
+  projectCards.forEach(card => {
+    const categoryMatches = activeProjectFilter === 'all' || card.dataset.category === activeProjectFilter;
+    const searchText = (card.dataset.search || card.innerText || '').toLowerCase();
+    const searchMatches = !query || searchText.includes(query);
+    const visible = categoryMatches && searchMatches;
+    card.hidden = !visible;
+    if (visible) visibleCount += 1;
+  });
+  if (filterResults) filterResults.textContent = query
+    ? `Showing ${visibleCount} of ${projectCards.length} selected projects for “${query}”`
+    : activeProjectFilter === 'all'
+      ? `Showing all ${visibleCount} selected projects`
+      : `Showing ${visibleCount} ${activeProjectFilter === 'data' ? 'Data & AI' : activeProjectFilter} projects`;
+  if (filterEmpty) filterEmpty.hidden = visibleCount !== 0;
+}
+projectFilterButtons.forEach(button => button.addEventListener('click', () => {
+  activeProjectFilter = button.dataset.filter || 'all';
+  projectFilterButtons.forEach(item => {
+    const active = item === button;
+    item.classList.toggle('is-active', active);
+    item.setAttribute('aria-pressed', String(active));
+  });
+  applyProjectFilters();
+}));
+projectSearch?.addEventListener('input', applyProjectFilters);
