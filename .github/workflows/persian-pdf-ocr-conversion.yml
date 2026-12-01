@@ -28,11 +28,11 @@ jobs:
           test -f "mabani sazman modiriyat-IMOBT.pdf"
           test "$(git hash-object 'mabani sazman modiriyat-IMOBT.pdf')" = "6f5530b8a158cb7261891366507319dbe5f87228"
           sha256sum "mabani sazman modiriyat-IMOBT.pdf" | tee source-sha256.txt
-          pdfinfo "mabani sazman modiriyat-IMOBT.pdf" | tee pdfinfo.txt
       - name: Install Persian OCR engine
         run: |
           sudo apt-get update
           sudo apt-get install -y tesseract-ocr tesseract-ocr-fas tesseract-ocr-eng poppler-utils
+          pdfinfo "mabani sazman modiriyat-IMOBT.pdf" | tee pdfinfo.txt
           tesseract --version
           tesseract --list-langs
           python -m pip install --upgrade pip
