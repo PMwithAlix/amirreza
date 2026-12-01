@@ -11,7 +11,7 @@ permissions:
   contents: write
   actions: read
 concurrency:
-  group: persian-pdf-ocr-\${{ github.ref }}
+  group: persian-pdf-ocr-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   convert:
